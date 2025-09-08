@@ -1,0 +1,258 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// Modelo para los tokens de recuperación de contraseña
+model PasswordReset {
+  id        Int      @id @default(autoincrement())
+  token     String   @unique
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id])
+  expires   DateTime
+  createdAt DateTime @default(now())
+  used      Boolean  @default(false)
+
+  @@map("password_resets")
+}
+
+model MeterCategory {
+  id                 Int       @id @default(autoincrement())
+  type               MeterType
+  name               String
+  description        String?
+  minimumConsumption Int
+  minimumRate        Int
+  additionalRate     Int
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  meters             Meter[]
+
+  @@map("meter_categories")
+}
+
+model Cycle {
+  id        Int         @id @default(autoincrement()) @map("cycle_id")
+  year      Int         @map("cycle_year")
+  month     Int         @map("cycle_month")
+  startDate DateTime?   @map("cycle_start_date") @db.Date
+  endDate   DateTime?   @map("cycle_end_date") @db.Date
+  readings  Reading[]
+  status    CycleStatus @default(PENDING) @map("cycle_status")
+
+  @@unique([year, month], name: "year_month")
+  @@map("cycles")
+}
+
+model User {
+  id               Int       @id @default(autoincrement()) @map("user_id")
+  ci               String    @unique @map("user_ci") @db.VarChar(20)
+  role             UserRole  @default(CLIENT) @map("user_role")
+  firstName        String    @map("user_first_name") @db.VarChar(191)
+  lastName         String    @map("user_last_name") @db.VarChar(191)
+  email            String    @unique @map("user_email") @db.VarChar(191)
+  phone            String?   @map("user_phone") @db.VarChar(191)
+  address          String?   @map("user_address") @db.VarChar(191)
+  password         String    @map("user_password") @db.Text
+  registeredAt     DateTime  @map("user_registered_at") @db.Date
+  lastLogin        DateTime? @map("user_last_login") @db.Date
+  userClaims       Claim[]   @relation("userClaims")
+  plumberClaims    Claim[]   @relation("plumberClaims")
+  meters           Meter[]
+  readingsRecorded Reading[] @relation("recordedBy")
+  readingsVerified Reading[] @relation("verifiedBy")
+  deletedAt        DateTime? @map("deleted_at")
+  passwordResets PasswordReset[]
+
+  @@map("users")
+}
+
+// Modelo SystemConfig para % de cálculo para facturas.
+model SystemConfig {
+  id          Int      @id @default(autoincrement())
+  key         String   @unique
+  value       Decimal  @db.Decimal(10, 4)
+  description String?
+  updatedBy   String? 
+  note        String?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  @@map("system_configs")
+}
+
+model Invoice {
+  id             Int             @id @default(autoincrement()) @map("invoice_id")
+  status         InvoiceStatus   @default(PENDING) @map("invoice_status")
+  meterId        Int             @map("meter_id")
+  issueDate      DateTime        @map("invoice_issue_date") @db.Date
+  dueDate        DateTime        @map("invoice_due_date") @db.Date
+  amount         Int             @map("invoice_amount")
+  penaltyAmount  Int?            @map("invoice_penalty_amount")
+  erssanFee      Int             @map("erssan_fee")
+  ivaAmount      Int             @map("iva_amount")
+  totalAmount    Int             @map("invoice_total_amount")
+  previousDebt   Int             @default(0) @map("previous_debt")
+  warningStatus  WarningStatus   @default(NORMAL) @map("warning_status")
+  meter          Meter           @relation(fields: [meterId], references: [id])
+  invoiceDetails InvoiceDetail[]
+  readings       Reading[]
+
+  @@index([meterId, status]) // Para búsquedas de facturas pendientes por medidor
+  @@index([issueDate]) // Para ordenar por fecha
+  @@map("invoices")
+}
+
+model InvoiceDetail {
+  id            Int      @id @default(autoincrement()) @map("invoice_detail_id")
+  invoiceId     Int      @map("invoice_id")
+  paidAmount    Int      @map("detail_paid_amount")
+  paymentDate   DateTime @map("detail_payment_date") @db.Date
+  paymentMethod String? // Efectivo, transferencia, etc.
+  receiptNumber String? 
+  note          String?
+  invoice       Invoice  @relation(fields: [invoiceId], references: [id])
+
+  @@map("invoice_details")
+}
+
+model Meter {
+  id               Int           @id @default(autoincrement()) @map("meter_id")
+  userId           Int           @map("user_id")
+  categoryId       Int           @map("category_id")
+  status           MeterStatus   @default(ACTIVE) @map("meter_status")
+  number           String?       @map("meter_number") @db.VarChar(191)
+  location         String        @map("meter_location") @db.VarChar(191)
+  installationDate DateTime      @map("meter_installation_date") @db.Date
+  lastReading      Int?          @map("meter_last_reading")
+  lastReadingDate  DateTime?     @map("meter_last_reading_date") @db.Date
+  category         MeterCategory @relation(fields: [categoryId], references: [id])
+  user             User          @relation(fields: [userId], references: [id])
+  readings         Reading[]
+  invoices         Invoice[]
+  deletedAt        DateTime?     @map("deleted_at")
+
+  @@index([userId, status]) // Para buscar medidores activos por usuario
+  @@index([number]) // Para búsquedas por número de medidor
+  @@map("meters")
+}
+
+model Reading {
+  id              Int           @id @default(autoincrement()) @map("reading_id")
+  cycleId         Int           @map("cycle_id")
+  userId          Int           @map("user_id")
+  invoiceId       Int?          @map("invoice_id") // Opcional porque al inicio no tiene factura
+  meterId         Int           @map("meter_id")
+  readingDate     DateTime      @map("reading_date") @db.Date
+  previousReading Int           @map("previous_reading")
+  currentReading  Int           @map("current_reading")
+  status          ReadingStatus @default(DRAFT)
+  consumption     Int?
+  verifiedAt      DateTime?     @map("verified_at") // Fecha de verificación por secretary
+  verifiedBy      Int?          @map("verified_by") // Usuario que verificó
+  inputType       String?       @map("input_type")
+  observations    String?       @map("observations")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime?     @updatedAt @map("updated_at")
+  deletedAt       DateTime?     @map("deleted_at")
+  cycle           Cycle         @relation(fields: [cycleId], references: [id])
+  invoice         Invoice?      @relation(fields: [invoiceId], references: [id])
+  meter           Meter         @relation(fields: [meterId], references: [id])
+  recordedBy      User          @relation("recordedBy", fields: [userId], references: [id])
+  verifier        User?         @relation("verifiedBy", fields: [verifiedBy], references: [id])
+
+  @@index([cycleId, status])
+  @@index([meterId, status])
+  @@map("readings")
+}
+
+model Claim {
+  id          Int         @id @default(autoincrement()) @map("claim_id")
+  status      ClaimStatus @default(OPEN) @map("claim_status")
+  userId      Int         @map("user_id")
+  description String      @map("claim_description")
+  date        DateTime    @map("claim_date") @db.Date
+  typeId      Int         @map("type_id")
+  plumberId   Int?        @map("plumber_id") // ID del plomero asignado
+  assignedAt  DateTime?   @map("assigned_at") @db.Date // Fecha de asignación
+  startedAt   DateTime?   @map("started_at") @db.Date // Fecha de inicio del trabajo
+  completedAt DateTime?   @map("completed_at") @db.Date // Fecha de finalización
+  notes       String?     @map("notes") // Notas o comentarios sobre el reclamo
+  deletedAt   DateTime?   @map("deleted_at")
+  type        ClaimType   @relation(fields: [typeId], references: [id])
+  user        User        @relation("userClaims", fields: [userId], references: [id])
+  plumber     User?       @relation("plumberClaims", fields: [plumberId], references: [id])
+
+  @@map("claims")
+}
+
+model ClaimType {
+  id          Int      @id @default(autoincrement())
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  claims      Claim[]
+
+  @@map("claim_types")
+}
+
+enum UserRole {
+  ADMIN
+  PLUMBER
+  SECRETARY
+  ACCOUNTANT
+  CLIENT
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  OVERDUE
+  CANCELED
+}
+
+enum MeterStatus {
+  ACTIVE
+  INACTIVE
+  MAINTENANCE
+  REMOVED
+}
+
+enum ClaimStatus {
+  OPEN
+  IN_PROCESS
+  RESOLVED
+  CLOSED
+  CANCELED
+}
+
+enum MeterType {
+  RESIDENTIAL
+  COMMERCIAL
+  INDUSTRIAL
+  VERTICAL_BUILDING
+}
+
+enum ReadingStatus {
+  DRAFT // Recién ingresada, modificable
+  VERIFIED // Verificada por secretario/admin, pendiente de facturación
+  BILLED // Ya facturada, no modificable
+  CANCELED // Lectura cancelada/anulada
+}
+
+enum CycleStatus {
+  PENDING // Todavia no paso el mes
+  BILLED // Ya facturada
+  ACTIVE // Actualmente siendo recogida
+}
+
+enum WarningStatus {
+  NORMAL
+  LAST_WARNING
+  DISCONNECTION
+}
